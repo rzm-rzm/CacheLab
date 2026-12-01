@@ -10,42 +10,66 @@
 #include <stdio.h>
 #include "cachelab.h"
 
+#ifndef K_BLOCK
+#define K_BLOCK 8
+#endif
+#ifndef COL_BLOCK
+#define COL_BLOCK 16
+#endif
+
 int is_mul(int M, int N, int A[N][M], int B[M][N], int C[N][N]);
 
 /*
- * mul_submit - Part C.
- *
- * A, B and C are 32x32 ints behind a 32-set, one-way, 32-byte cache, so
- * A[i][k] lives in set 4i + k/8 and C[i][j] in set 4i + j/8: A's block for
- * column chunk kk and C's block for chunk jj alias whenever kk == jj, and a
- * plain i-k-j loop makes them evict each other over and over.
- *
- * Keeping one row of C in registers (c[8]) and staging A's eight values
- * (a[8]) before B is touched removes that alternation: A is read once per
- * row and C's block never has to be reloaded.  What is left is B, which is
- * swept once per row of C -- 32 blocks per (row, 8-column block).
+ * mul_submit - This is the solution multiply function that you will be
+ *     graded on for Part C of the assignment. Do not change the
+ *     description string "Multiply submission", as the driver searches
+ *     for that string to identify the multiply function to be graded.
+ *     C starts out holding garbage, so every element of C must be written.
  */
 char mul_submit_desc[] = "Multiply submission";
 void mul_submit(int M, int N, int A[N][M], int B[M][N], int C[N][N])
 {
-    int i, j, k, kk, x;
-    int c[8];
-    int a[8];
+    int i, j, k, kk, y;
+    int c[COL_BLOCK - 1];
+    int a;
 
-    for (i = 0; i < N; i++)
-        for (j = 0; j < N; j += 8) {
-            for (x = 0; x < 8 && j + x < N; x++)
-                c[x] = 0;
-            for (kk = 0; kk < M; kk += 8) {
-                for (k = 0; k < 8 && kk + k < M; k++)
-                    a[k] = A[i][kk + k];
-                for (k = 0; k < 8 && kk + k < M; k++)
-                    for (x = 0; x < 8 && j + x < N; x++)
-                        c[x] += a[k] * B[kk + k][j + x];
+    if (M == 32 && N == 32) {
+        /* Fifteen sums stay in locals; the last column accumulates in C.
+         * Caching A[i][k] avoids repeated conflict misses in the y loop. */
+        for (j = 0; j < 32; j += COL_BLOCK) {
+            for (kk = 0; kk < 32; kk += K_BLOCK) {
+                for (i = 0; i < 32; i++) {
+                    for (y = 0; y < COL_BLOCK - 1; y++) {
+                        if (kk == 0)
+                            c[y] = 0;
+                        else
+                            c[y] = C[i][j + y];
+                    }
+                    if (kk == 0)
+                        C[i][j + COL_BLOCK - 1] = 0;
+                    for (k = kk; k < kk + K_BLOCK; k++) {
+                        a = A[i][k];
+                        for (y = 0; y < COL_BLOCK - 1; y++)
+                            c[y] += a * B[k][j + y];
+                        C[i][j + COL_BLOCK - 1] +=
+                            a * B[k][j + COL_BLOCK - 1];
+                    }
+                    for (y = 0; y < COL_BLOCK - 1; y++)
+                        C[i][j + y] = c[y];
+                }
             }
-            for (x = 0; x < 8 && j + x < N; x++)
-                C[i][j + x] = c[x];
         }
+    } else {
+        /* Correct fallback for dimensions outside the graded case. */
+        for (i = 0; i < N; i++) {
+            for (j = 0; j < N; j++) {
+                c[0] = 0;
+                for (k = 0; k < M; k++)
+                    c[0] += A[i][k] * B[k][j];
+                C[i][j] = c[0];
+            }
+        }
+    }
 }
 
 /*
@@ -68,16 +92,23 @@ void mul(int M, int N, int A[N][M], int B[M][N], int C[N][N])
 
 /*
  * registerFunctions - This function registers your multiply functions
- *     with the driver.
+ *     with the driver. At runtime, the driver will evaluate each of the
+ *     registered functions and summarize their performance. This is a
+ *     handy way to experiment with different multiply strategies.
  */
 void registerFunctions()
 {
+    /* Register your solution function */
     registerMulFunction(mul_submit, mul_submit_desc);
+
+    /* Register any additional multiply functions */
     registerMulFunction(mul, mul_desc);
 }
 
 /*
  * is_mul - This helper function checks if C is the product of A and B.
+ *     You can check the correctness of your multiply by calling it
+ *     before returning from the multiply function.
  */
 int is_mul(int M, int N, int A[N][M], int B[M][N], int C[N][N])
 {

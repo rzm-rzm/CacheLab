@@ -49,7 +49,7 @@ static void usage(const char *prog)
 }
 
 /*
- * TODO: Simulate one data access at addr.
+ * Simulate one data access at addr.
  * Extract the set index and tag, then update the cache state and counters
  * for a hit, a miss, or a miss with an LRU eviction. An eviction also counts
  * as a miss. Handle s == 0 and s + b == 64 without shifting by 64 bits.
@@ -58,22 +58,33 @@ static void usage(const char *prog)
  */
 static void access_cache(uint64_t addr)
 {
-    line_t *set;
+    uint64_t block;
     uint64_t tag;
-    uint64_t set_index;
-    uint64_t oldest;
+    line_t *set;
+    int idx;
+    int victim;
     int i;
-    int victim = -1;
 
-    /* Block offset takes the low b bits, then the set index takes s bits.
-       s == 0 means one set, and b + s == 64 means an empty tag. */
-    set_index = (addr >> b) & (((uint64_t)1 << s) - 1);
-    tag = (b + s >= 64) ? 0 : (addr >> (b + s));
-    set = cache + (size_t)set_index * E;
+    /* Block address. Avoid shifting by 64 bits when b == 64 (only
+     * possible when s == 0). */
+    if (b >= 64)
+        block = 0;
+    else
+        block = addr >> b;
+
+    /* Set index and tag. With s == 0 there is a single set and the
+     * whole block address is the tag; otherwise both shifts are < 64
+     * bits even when s + b == 64. */
+    if (s == 0) {
+        set = cache;
+        tag = block;
+    } else {
+        idx = (int)(block & (((uint64_t)1 << s) - 1));
+        set = cache + (size_t)idx * E;
+        tag = block >> s;
+    }
 
     tick++;
-
-    /* Hit: refresh the line's LRU stamp. */
     for (i = 0; i < E; i++) {
         if (set[i].valid && set[i].tag == tag) {
             hits++;
@@ -84,30 +95,27 @@ static void access_cache(uint64_t addr)
         }
     }
 
-    /* Miss: prefer an empty line, otherwise evict the least recently used. */
     misses++;
+    victim = -1;
     for (i = 0; i < E; i++) {
         if (!set[i].valid) {
             victim = i;
             break;
         }
     }
-    if (victim < 0) {
-        victim = 0;
-        oldest = set[0].last_used;
-        for (i = 1; i < E; i++) {
-            if (set[i].last_used < oldest) {
-                oldest = set[i].last_used;
-                victim = i;
-            }
-        }
+    if (victim >= 0) {
+        if (verbose)
+            printf(" miss");
+    } else {
+        /* Evict the least recently used line. */
         evictions++;
+        victim = 0;
+        for (i = 1; i < E; i++)
+            if (set[i].last_used < set[victim].last_used)
+                victim = i;
         if (verbose)
             printf(" miss eviction");
-    } else if (verbose) {
-        printf(" miss");
     }
-
     set[victim].valid = 1;
     set[victim].tag = tag;
     set[victim].last_used = tick;
